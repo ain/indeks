@@ -2,9 +2,15 @@ name: Release
 
 # Publishing is irreversible: a version can be yanked but never replaced. So the
 # trigger is a tag push and nothing else — no branch pushes, no schedule.
+#
+# `workflow_dispatch` is the exception, and it is a rehearsal rather than a
+# release: it runs the checks and builds every binary, then stops before
+# crates.io. Use it to find out whether a target still compiles without
+# spending a version number to ask.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,9 +23,19 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
+# The jobs run in a chain rather than in parallel, and the order is the point:
+# everything reversible happens before the one thing that is not.
+#
+#   verify → binaries → publish → release
+#
+# Binaries are built before `cargo publish` so that a target which fails to
+# compile stops the release instead of leaving a version on crates.io with no
+# downloads to go with it. The GitHub release is created last, from artifacts
+# that already exist, so it is a formality rather than a step that can fail
+# halfway through.
 jobs:
-  publish:
-    name: Publish to crates.io
+  verify:
+    name: Check the tag, then test what it points at
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -34,6 +50,7 @@ jobs:
       # wrong version under the right name, and neither can be taken back. Fail
       # before anything else runs.
       - name: Check the tag matches Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/')
         run: |
           tag="${GITHUB_REF_NAME#v}"
           version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')"
@@ -41,11 +58,11 @@ jobs:
             echo "::error::tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${version}"
             exit 1
           fi
-          echo "publishing ${version}"
+          echo "releasing ${version}"
 
       # The CI workflow triggers on pushes to main and on pull requests, so a tag
       # push does not run it. These checks are what verify the exact commit being
-      # published, rather than trusting that main was green when it was tagged.
+      # released, rather than trusting that main was green when it was tagged.
       - name: Check formatting
         run: cargo fmt --check
 
@@ -55,9 +72,164 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+  binaries:
+    name: Build ${{ matrix.target }}
+    needs: verify
+    runs-on: ${{ matrix.os }}
+    strategy:
+      # One target failing should not cancel the rest: knowing whether the
+      # breakage is one platform or all of them is the useful part.
+      fail-fast: false
+      matrix:
+        include:
+          # Built on the oldest runner image still supported, because a glibc
+          # binary runs on that version and newer but not older. 22.04 means
+          # glibc 2.35: Ubuntu 22.04+, Debian 12+, RHEL 9+.
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+          # Apple silicon natively; Intel cross-compiled from it, since the
+          # macOS SDK carries both architectures and GitHub has retired its
+          # Intel runners.
+          - target: aarch64-apple-darwin
+            os: macos-15
+          - target: x86_64-apple-darwin
+            os: macos-15
+          - target: x86_64-pc-windows-msvc
+            os: windows-2022
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+          rustc --version
+
+      # aws-lc-rs — the crypto provider behind rustls and jsonwebtoken —
+      # assembles its own primitives, and on Windows that needs NASM. It is not
+      # reliably present on the runner image, and building without assembly is
+      # not an option aws-lc-sys allows in a release build.
+      - name: Install NASM
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+            choco install nasm --no-progress -y
+            "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          }
+
+      # --locked so the released binary is built against the dependency versions
+      # in Cargo.lock, matching what `cargo publish` will ship. Symbols are
+      # stripped here rather than in Cargo.toml, so the profile people build
+      # from source keeps its debug info.
+      - name: Build
+        shell: bash
+        env:
+          RUSTFLAGS: -C strip=symbols
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package (tar.gz)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          staging="indeks-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          mkdir "$staging"
+          cp "target/${{ matrix.target }}/release/indeks" "$staging/"
+          cp README.md LICENSE "$staging/"
+          tar czf "$staging.tar.gz" "$staging"
+
+      - name: Package (zip)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $staging = "indeks-${tag}-${{ matrix.target }}"
+          New-Item -ItemType Directory -Path $staging | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/indeks.exe" $staging
+          Copy-Item README.md, LICENSE $staging
+          Compress-Archive -Path $staging -DestinationPath "$staging.zip"
+
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: indeks-${{ matrix.target }}
+          path: |
+            indeks-*.tar.gz
+            indeks-*.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish to crates.io
+    needs: binaries
+    # A manual run is a rehearsal. Only a tag publishes.
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
       # --locked so the published crate is built against the dependency versions
       # in Cargo.lock, not whatever has been released since.
       - name: Publish
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: cargo publish --locked
+
+  release:
+    name: Create the GitHub release
+    needs: publish
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    # The only job that writes anything back to the repository.
+    permissions:
+      contents: write
+    steps:
+      # For install.sh, and so `gh release create` can find the repository. The
+      # archives already carry their own README and LICENSE.
+      - uses: actions/checkout@v5
+
+      - name: Download the binaries
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: indeks-*
+          merge-multiple: true
+
+      # Attached to the release as well as living on main, so that anyone who
+      # would rather read it before running it can take the copy that belongs to
+      # the version they are installing.
+      - name: Add the installer
+        run: cp install.sh dist/
+
+      # One file covering every asset, rather than one .sha256 beside each: it
+      # is what `sha256sum --check` expects, and it is a single thing to point
+      # people at. install.sh is in it too — it is what the one-liner fetches
+      # first, so it is the asset most worth being able to check.
+      - name: Checksum
+        working-directory: dist
+        run: |
+          sha256sum indeks-* install.sh > SHA256SUMS
+          cat SHA256SUMS
+
+      # --verify-tag refuses to invent a tag if the ref somehow does not exist.
+      # Notes are generated from the commits since the previous release, and can
+      # be edited afterwards — unlike the crates.io publish above.
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --verify-tag \
+            --generate-notes \
+            --title "$GITHUB_REF_NAME" \
+            dist/*

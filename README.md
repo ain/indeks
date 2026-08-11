@@ -11,6 +11,78 @@ Bing APIs — every test so far is against a local mock server.
 
 ## Install
 
+### One line, macOS or Linux
+
+No Rust toolchain needed.
+
+```
+curl -fsSL https://raw.githubusercontent.com/ain/indeks/main/install.sh | sh
+```
+
+That works out your platform, downloads the latest release, checks it against the
+published `SHA256SUMS`, and installs to `~/.local/bin`. Two knobs:
+
+```
+INDEKS_VERSION=v0.1.0 INDEKS_INSTALL_DIR=/usr/local/bin \
+  curl -fsSL https://raw.githubusercontent.com/ain/indeks/main/install.sh | sh
+```
+
+Piping a script into a shell means running whatever that URL serves today. If you would
+rather not, `curl -fsSLO` the same URL, read it — it is short — and run it yourself. Each
+release also attaches its own copy of `install.sh`, so you can take the one belonging to
+the version you are installing rather than whatever is on `main`.
+
+### Prebuilt binaries
+
+The installer is a convenience over the [releases page](https://github.com/ain/indeks/releases),
+which attaches a binary for each platform below, plus a `SHA256SUMS` file covering all
+of them. Take them directly if you would rather, or if you are on Windows.
+
+| Platform | Asset |
+| --- | --- |
+| Linux, x86-64 | `indeks-<tag>-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux, ARM64 | `indeks-<tag>-aarch64-unknown-linux-gnu.tar.gz` |
+| macOS, Apple silicon | `indeks-<tag>-aarch64-apple-darwin.tar.gz` |
+| macOS, Intel | `indeks-<tag>-x86_64-apple-darwin.tar.gz` |
+| Windows, x86-64 | `indeks-<tag>-x86_64-pc-windows-msvc.zip` |
+
+On macOS or Linux, with the tag and target filled in:
+
+```
+tag=v0.1.0
+target=aarch64-apple-darwin
+base="https://github.com/ain/indeks/releases/download/$tag"
+
+curl -fsSLO "$base/indeks-$tag-$target.tar.gz"
+curl -fsSLO "$base/SHA256SUMS"
+sha256sum --check --ignore-missing SHA256SUMS
+
+tar xzf "indeks-$tag-$target.tar.gz"
+sudo install "indeks-$tag-$target/indeks" /usr/local/bin/
+indeks --help
+```
+
+On Windows, unzip the archive and put `indeks.exe` somewhere on `PATH`.
+
+Two things worth knowing:
+
+- The Linux binaries are built against glibc 2.35, so they need Ubuntu 22.04, Debian 12,
+  RHEL 9 or newer. On anything older, install from source.
+- The macOS binaries are not signed or notarised. Downloading one through a browser
+  quarantines it, and it will refuse to run until you clear that:
+  `xattr -d com.apple.quarantine /usr/local/bin/indeks`. Downloading with `curl` as
+  above does not set the attribute in the first place.
+
+### From crates.io
+
+Requires Rust 1.88 or newer.
+
+```
+cargo install indeks
+```
+
+### From source
+
 Requires Rust 1.88 or newer.
 
 ```

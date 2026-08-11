@@ -106,6 +106,40 @@ cargo mutants
 cargo run -- <google|bing> --url <url> --credentials <token|path.json>
 ```
 
+## Releasing
+
+Pushing a `v*` tag runs `.github/workflows/release.yml`, and nothing else does. Its four
+jobs run in a chain, and the order is the point — everything reversible happens before
+the one thing that is not:
+
+`verify` (tag matches `Cargo.toml`, then fmt, clippy, tests) → `binaries` (five targets,
+uploaded as artifacts) → `publish` (crates.io) → `release` (`gh release create` with the
+archives and a `SHA256SUMS`).
+
+Binaries build *before* `cargo publish` so a target that fails to compile stops the
+release, rather than leaving a version on crates.io with no downloads beside it.
+
+- Targets: linux gnu and macOS on both architectures, plus `x86_64-pc-windows-msvc`.
+  Intel macOS is cross-compiled from the Apple silicon runner; GitHub has retired its
+  Intel macOS runners. Linux is built on 22.04 images, so glibc 2.35 is the floor.
+- Windows installs NASM first: aws-lc-rs assembles its own primitives, and
+  `AWS_LC_SYS_NO_ASM` is not allowed in a release build.
+- Symbols are stripped with `RUSTFLAGS` in the workflow rather than
+  `[profile.release]`, so a build from source keeps its debug info.
+- Only the `release` job holds `contents: write`.
+- `workflow_dispatch` runs the same workflow as a rehearsal: checks and all five
+  binaries, then it stops — `publish` and `release` are gated on the ref being a tag.
+  That is how to find out whether a target still compiles without spending a version.
+
+`install.sh` is the `curl … | sh` one-liner, in POSIX sh, and is attached to each release
+as well as living on `main`. It maps `uname` output onto the workflow's target triples —
+**the two have to stay in step** — resolves the latest tag from the `/releases/latest`
+redirect rather than the rate-limited API, verifies against `SHA256SUMS`, and installs to
+`~/.local/bin` so that nothing needs `sudo`. A missing `SHA256SUMS` or checksum tool warns
+and continues; a *mismatch* aborts. It is excluded from the published crate, and it is not
+covered by `cargo test` — it was exercised against a fixture release served over
+`http.server`, which is how to test a change to it.
+
 macOS builds emit one linker warning about compact unwind data in `aws_lc_*` symbols.
 It comes from `aws-lc-rs` (the rustls crypto provider, also used by `jsonwebtoken` via
 its `aws_lc_rs` feature), not from this crate, and is harmless.

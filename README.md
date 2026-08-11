@@ -23,7 +23,7 @@ That works out your platform, downloads the latest release, checks it against th
 published `SHA256SUMS`, and installs to `~/.local/bin`. Two knobs:
 
 ```
-INDEKS_VERSION=v0.1.0 INDEKS_INSTALL_DIR=/usr/local/bin \
+INDEKS_VERSION=v0.1.1 INDEKS_INSTALL_DIR=/usr/local/bin \
   curl -fsSL https://raw.githubusercontent.com/ain/indeks/main/install.sh | sh
 ```
 
@@ -49,7 +49,7 @@ of them. Take them directly if you would rather, or if you are on Windows.
 On macOS or Linux, with the tag and target filled in:
 
 ```
-tag=v0.1.0
+tag=v0.1.1
 target=aarch64-apple-darwin
 base="https://github.com/ain/indeks/releases/download/$tag"
 

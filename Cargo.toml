@@ -33,7 +33,7 @@ httpmock = "0.8.2"
 predicates = "3.1.4"
 # Used only by tests/common, to generate the RSA key the Google tests sign with.
 rand = "0.8"
-rsa = "0.9"
+rsa = "0.10"
 
 # RSA key generation is unusably slow unoptimised — close to a minute — so these
 # two are optimised even in debug builds. Only the test suite pays for them.
